@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>美食探店平台</title>
+<style>
+body{margin:0;background:#f8f4ed;color:#262820;font:16px/1.6 system-ui}
+main{width:min(900px,100% - 32px);margin:36px auto}
+section,article{background:white;padding:18px;border-radius:12px;margin:12px 0}
+input,select,textarea,button{font:inherit;padding:6px;margin:4px}
+textarea{width:95%}button{cursor:pointer} pre{white-space:pre-wrap;font:inherit}
+</style>
+<main id="app">
+  <h1>美食探店平台</h1>
+  <label>昵称 <input v-model.trim="name" maxlength="60"></label>
+  <p role="status">{{ status }}</p>
+  <section>
+    <h2>系统公告</h2><p v-for="notice in notices">{{ notice.content }}</p>
+    <p v-if="!notices.length">暂无公告</p>
+  </section>
+  <section>
+    <h2>发布菜谱</h2>
+    <form @submit.prevent="publish">
+      <input v-model.trim="draft.title" placeholder="菜谱名称" required maxlength="100">
+      <select v-model="draft.category"><option v-for="c in categories">{{ c }}</option></select>
+      <textarea v-model.trim="draft.content" placeholder="食材与做法" required></textarea>
+      <button>发布</button>
+    </form>
+  </section>
+  <section>
+    <h2>{{ author ? author + '的达人主页' : favoriteOnly ? '我的收藏' : '分类浏览' }}</h2>
+    <select aria-label="分类" v-model="category" @change="load"><option value="">全部分类</option><option v-for="c in categories">{{ c }}</option></select>
+    <button @click="author='';favoriteOnly=false;load()">全部菜谱</button>
+    <button @click="ifName(() => {author='';favoriteOnly=true;return load()})">我的收藏</button>
+    <p v-if="!recipes.length">暂无菜谱</p>
+    <article v-for="r in recipes" :key="r.id">
+      <h3>{{ r.title }}</h3>
+      <button @click="author=r.author;favoriteOnly=false;category='';load()">达人 {{ r.author }}</button>
+      <span>{{ r.category }}</span><pre>{{ r.content }}</pre>
+      <button @click="setFavorite(r,true)">收藏</button><button @click="setFavorite(r,false)">取消收藏</button>
+      <button @click="readComments(r)">查看评论</button>
+      <p v-for="c in comments[r.id]">{{ c.author }}：{{ c.content }}</p>
+      <form @submit.prevent="addComment(r)">
+        <input v-model.trim="replies[r.id]" placeholder="写评论" required><button>发送</button>
+      </form>
+    </article>
+  </section>
+  <section>
+    <h2>美食专家</h2>
+    <form @submit.prevent="ask"><input v-model.trim="question" placeholder="输入菜名或分类" required><button>推荐</button></form>
+    <p>{{ answer }}</p>
+  </section>
+  <section>
+    <h2>后台数据看板</h2>
+    <input v-model="key" type="password" placeholder="后台口令">
+    <button @click="stats">刷新统计</button>
+    <span v-for="(count,label) in dashboard">{{ label }} {{ count }}　</span>
+    <form @submit.prevent="announce"><input v-model.trim="announcement" placeholder="公告内容" required><button>发布公告</button></form>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+Vue.createApp({
+  data: () => ({ name:'', status:'', categories:['家常菜','小吃','甜点','饮品'],
+    draft:{title:'',category:'家常菜',content:''}, category:'', author:'', favoriteOnly:false,
+    recipes:[], comments:{}, replies:{}, notices:[], question:'', answer:'', key:'', dashboard:{}, announcement:'' }),
+  async mounted() { await this.safe(async () => { await this.load(); this.notices=await this.api('/api/notices'); }); },
+  methods: {
+    async api(path, method='GET', value) {
+      const response=await fetch(path, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(value)});
+      const json=await response.json();
+      if (!response.ok) throw Error(typeof json.detail === 'string' ? json.detail : '请检查输入内容');
+      return json;
+    },
+    async safe(action) { try { this.status=''; await action(); } catch(e) { this.status=e.message; } },
+    ifName(action) { return this.safe(() => { if(!this.name) throw Error('请先输入昵称'); return action(); }); },
+    async load() {
+      return this.safe(async () => {
+        const params=new URLSearchParams({category:this.category,author:this.author,favorite:this.favoriteOnly?this.name:''});
+        this.recipes=await this.api('/api/recipes?'+params);
+      });
+    },
+    publish() { return this.ifName(async () => {
+      await this.api('/api/recipes','POST',{...this.draft,author:this.name});
+      this.draft.title=this.draft.content=''; this.author=this.category=''; this.favoriteOnly=false; await this.load();
+    }); },
+    setFavorite(r,saved) { return this.ifName(async () => {
+      await this.api('/api/recipes/'+r.id+'/favorite?'+new URLSearchParams({author:this.name,saved}),'PUT');
+      if(this.favoriteOnly) await this.load();
+      this.status=saved?'已收藏':'已取消收藏';
+    }); },
+    readComments(r) { return this.safe(async () => { this.comments[r.id]=await this.api('/api/recipes/'+r.id+'/comments'); }); },
+    addComment(r) { return this.ifName(async () => {
+      await this.api('/api/recipes/'+r.id+'/comments','POST',{author:this.name,content:this.replies[r.id]});
+      this.replies[r.id]=''; await this.readComments(r);
+    }); },
+    ask() { return this.safe(async () => { this.answer=(await this.api('/api/expert?'+new URLSearchParams({question:this.question}))).answer; }); },
+    stats() { return this.safe(async () => { this.dashboard=await this.api('/api/dashboard?'+new URLSearchParams({key:this.key})); }); },
+    announce() { return this.safe(async () => {
+      await this.api('/api/notices','POST',{key:this.key,content:this.announcement});
+      this.announcement='';this.notices=await this.api('/api/notices');
+    }); }
+  }
+}).mount('#app');
+</script>
+</html>
